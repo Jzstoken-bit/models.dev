@@ -194,6 +194,19 @@ function withoutSchema(raw: Record<string, unknown>) {
 // V1 -> V2 model transformation
 // ---------------------------------------------------------------------------
 
+// Drop a limit the file left unmeasured. A decision model's output of 0 is the
+// existing "no completion length" marker and stays omitted.
+function toLimitV2(model: Model, type: string): { limit: ModelV2["limit"] } | Record<string, never> {
+  if (model.limit === undefined) return {};
+  const limit: NonNullable<ModelV2["limit"]> = {};
+  if (model.limit.context !== undefined) limit.context = model.limit.context;
+  if (model.limit.input !== undefined) limit.input = model.limit.input;
+  if (model.limit.output !== undefined && !(type === "decision" && model.limit.output === 0)) {
+    limit.output = model.limit.output;
+  }
+  return Object.keys(limit).length > 0 ? { limit } : {};
+}
+
 export function toModelV2(model: Model, provider: Provider): ModelV2 {
   const type = model.type ?? "chat";
   const api = toApiV2(model, provider);
@@ -236,13 +249,7 @@ export function toModelV2(model: Model, provider: Provider): ModelV2 {
         ? { temperature: model.temperature }
         : {}),
     },
-    limit: {
-      context: model.limit.context,
-      ...(model.limit.input !== undefined ? { input: model.limit.input } : {}),
-      ...(type === "decision" && model.limit.output === 0
-        ? {}
-        : { output: model.limit.output }),
-    },
+    ...toLimitV2(model, type),
     ...(model.cost !== undefined ? { cost: toCostV2(model.cost) } : {}),
     api,
     recommended_api: firstApi(api),
@@ -407,7 +414,8 @@ const DEFAULT_NPM_BASE_URLS: Record<string, string> = {
   // passthroughs such as `/openai` are authored on their models.
   "ai-gateway-provider":
     "https://api.cloudflare.com/client/v4/accounts/${CLOUDFLARE_ACCOUNT_ID}/ai/v1",
-  "@aihubmix/ai-sdk-provider": "https://aihubmix.com/v1",
+  // The SDK appends `/v1` (and `/gemini/v1beta` for Gemini) to its base URL itself.
+  "@aihubmix/ai-sdk-provider": "https://aihubmix.com",
   // The AI Gateway, not SaladCloud's management API. https://docs.salad.com/ai-gateway/tutorials/getting-started
   "@saladtechnologies-oss/ai-sdk-provider": "https://ai.salad.cloud/v1",
   "watsonx-ai-provider": "https://${WATSONX_REGION}.ml.cloud.ibm.com",
@@ -434,7 +442,7 @@ function toApiV2(model: Model, provider: Provider): ApiV2 {
     base_url,
     sdk: { aisdk: npm },
     ...(compatibility !== undefined ? { compatibility } : {}),
-    ...(model.tool_call ? { capabilities: { tools: { updates: [] } } } : {}),
+    ...(model.tool_call ? { capabilities: { tools: { updates: [], async: false } } } : {}),
   };
 
   return { [protocol]: entry } as ApiV2;
@@ -532,7 +540,13 @@ function withApiTools(
       );
       return [
         protocol,
-        { ...entry, capabilities: { ...entry.capabilities, tools: { ...details, updates: merged.updates ?? [] } } },
+        {
+          ...entry,
+          capabilities: {
+            ...entry.capabilities,
+            tools: { ...details, updates: merged.updates ?? [], async: merged.async ?? false },
+          },
+        },
       ];
     }),
   ) as ApiV2;
